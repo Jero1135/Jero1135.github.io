@@ -1,0 +1,183 @@
+---
+title: "Is the view worth the walk back?"
+subtitle: "Ratings for 3,197 trails across 58 parks"
+author: "Jeronimo Melendez"
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-title: "In this story"
+    code-fold: false
+    theme: sandstone
+    fig-format: png
+    fig-dpi: 145
+execute:
+  echo: true
+  warning: true
+  message: false
+---
+
+
+An out and back trail is travelled in both directions. I wondered if having a view would enhance people’s perception of these. Comparing similar out and backs, those with a view received 0.165 more stars on average than those without. For waterfalls, the difference was around 0.1 of a star. And for wildlife it was even less and may well have been nothing.
+
+Whilst the effect of views was most marked for out and backs, the impact of layout was less clear. Following adjustment, Fort Pickens was the top performing of the 58 parks. However, only 2 of its trails were scored.
+
+## Picking a fair comparison
+
+I used each trail’s average rating on a scale of one to five. A trail with ten reviews counts as much here as a trail with a thousand. That gives each route equal weight and answers a question about ratings. The dataset doesn’t tell us how many hikers visited each trail.
+
+```{r}
+# Packages used for data preparation, plots, model comparisons and tables
+library(jsonlite)
+library(dplyr)
+library(ggplot2)
+library(emmeans)
+library(car)
+```
+
+```{r}
+raw <- fromJSON("all_trails.json")
+
+# Keep rated trails, convert units and set the factor levels for comparisons.
+trails <- raw %>%
+  filter(number_of_reviews > 0, average_rating >= 1, average_rating <= 5) %>%
+  mutate(
+    miles = length_meters / 1609.344,
+    gain_ft = elevation_gain_meters / 0.3048,
+    log_miles = log(1 + miles),
+    log_gain = log(1 + gain_ft / 1000),
+    difficulty = factor(difficulty_rating),
+    park_name = factor(park_name),
+    route_type = factor(route_type, levels = c("loop", "out and back", "point to point")),
+    has_views = factor(has_views, levels = c(FALSE, TRUE), labels = c("Absent", "Present")),
+    has_waterfall = factor(has_waterfall, levels = c(FALSE, TRUE), labels = c("Absent", "Present")),
+    has_wildlife = factor(has_wildlife, levels = c(FALSE, TRUE), labels = c("Absent", "Present"))
+  )
+c(records = nrow(raw), unrated = sum(raw$number_of_reviews == 0),
+  rated = nrow(trails), parks = nlevels(trails$park_name))
+```
+
+All 116 trails with a score of zero had no reviews, so I excluded them. Two rated trails recorded zero miles and zero feet of gain. I kept both. For the model I used log(1 + miles) and log(1 + gain in thousands of feet). Adding one lets the calculation handle zeros. The log scale also allows an extra mile to make a bigger difference on a short hike.
+
+```{r}
+fit <- lm(average_rating ~ park_name + log_miles + log_gain + difficulty +
+            has_waterfall + has_wildlife + route_type * has_views, data = trails)
+round(summary(fit)$r.squared, 3)
+```
+
+I included park because ratings can vary by location, and mileage and elevation gain because they describe the hike. I treated difficulty codes 1, 3, 5 and 7 as categories. I included waterfalls and wildlife to estimate the rating difference for each feature. Pairing route type with views in the model lets that difference vary by layout. Review count measures how many people left feedback after visiting, so I left it out of the predictors.
+
+The model explained about 17% of the variation in trail ratings. For two otherwise similar trails, the model put the one gaining 3,000 feet about 0.100 stars above the one gaining 1,000 feet. That estimate comes from multiplying the elevation coefficient by log(2).
+
+## Do views matter more on an out-and-back?
+
+```{r}
+interaction_test <- car::Anova(fit, type = 2)
+interaction_test
+```
+
+I used a 5% significance level. The Type II test gave F(2, 3127) = 2.686 and p = 0.0683. That falls short of the evidence needed to conclude that the rating difference for views varies by layout. I kept the interaction so readers can see the estimates for each layout. The plot shows why the point-to-point estimate is imprecise. Only 17 point-to-point trails had no listed view.
+
+```{r}
+cells <- emmeans(fit, ~ has_views | route_type, weights = "equal")
+cell_df <- as.data.frame(confint(cells))
+theme_set(theme_minimal(base_size = 12) +
+            theme(panel.grid.minor = element_blank(),
+                  plot.title = element_text(face = "bold")))
+ggplot(cell_df, aes(has_views, emmean, group = route_type)) +
+  geom_line(color = "#628979") +
+  geom_errorbar(aes(ymin = lower.CL, ymax = upper.CL),
+                width = 0.08, color = "#58736a") +
+  geom_point(size = 3.4, color = "#00675b") +
+  facet_wrap(~ route_type, nrow = 1) +
+  labs(title = "Ratings with and without a view, by route type",
+       subtitle = "Adjusted mean rating with pointwise 95% confidence intervals",
+       x = "Listed view", y = "Average rating (stars)")
+```
+
+### Which route type had the highest rating?
+
+In order to fairly compare loop and out-and-back routes I controlled for common elements such as parks, difficulty and view. For example, the proportion of routes which contain views is 50% in each case. Distance and ascent were also standardised to the mean values using logarithmic scaling. This prevents one type of route being advantaged by having more routes with views.
+
+```{r}
+routes <- emmeans(fit, ~ route_type, weights = "equal")
+print(as.data.frame(confint(routes)), row.names = FALSE)
+layout_pairs <- as.data.frame(summary(pairs(routes, adjust = "tukey"),
+                                      infer = TRUE))
+print(layout_pairs, row.names = FALSE)
+```
+
+At that shared mix, loops averaged 4.328 stars and out-and-backs averaged 4.246. The estimated difference was 0.081 stars (95% simultaneous interval, 0.010 to 0.153). It was significant after Tukey’s adjustment for all three layout comparisons (p = `r format.pval(layout_pairs$p.value[1], digits=3)`). Point-to-point trails had the highest adjusted rating, 4.495. That estimate gives equal weight to routes with and without a view, even though few point-to-point trails lacked one.
+
+### Water, wildlife or a view?
+
+```{r}
+# Reverse each comparison so a positive estimate means a higher rating with the feature.
+waterfall_means <- emmeans(fit, ~ has_waterfall)
+wildlife_means <- emmeans(fit, ~ has_wildlife)
+
+summary(pairs(waterfall_means, reverse = TRUE), infer = TRUE, adjust = "none")
+summary(pairs(wildlife_means, reverse = TRUE), infer = TRUE, adjust = "none")
+
+# Compare trails with and without a view separately within each route type.
+summary(pairs(cells, reverse = TRUE), infer = TRUE, adjust = "none")
+```
+
+A listed waterfall corresponded to an extra 0.099 stars, with a 95% interval from 0.052 to 0.146. For wildlife, the estimate was 0.035 stars and the interval included zero. A wildlife tag tells us what the trail listing mentions. We don’t know what any reviewer saw.
+
+The estimated difference for a view was +0.085 stars on loops, +0.165 on out-and-backs and −0.109 on point-to-point routes. Only the out-and-back interval excluded zero. By estimated size, views ranked first on out-and-backs, and waterfalls ranked first on the other two layouts.
+
+## The park leaderboard
+
+For the park ranking, I asked what each park would score if it had the same mix of trail types. I used the same mileage and elevation gain for every park and averaged over difficulty and scenery as above. For a park with only one or two trails, that means estimating scores for kinds of hikes we never observed there.
+
+```{r}
+parks <- as.data.frame(confint(emmeans(fit, ~ park_name, weights = "equal")))
+park_counts <- count(trails, park_name)
+parks <- parks %>%
+  left_join(park_counts, by = "park_name") %>%
+  arrange(desc(emmean)) %>%
+  mutate(rank = row_number())
+
+top <- head(parks, 10)
+ggplot(top, aes(emmean, reorder(park_name, emmean))) +
+  geom_segment(aes(x = lower.CL, xend = upper.CL, yend = reorder(park_name, emmean)),
+               color = "#82a597", linewidth = 1) +
+  geom_point(color = "#00675b", size = 3) +
+  labs(title = "The ten highest adjusted park ratings",
+       subtitle = "Dots show adjusted ratings. Lines show pointwise 95% intervals.",
+       x = "Adjusted mean rating (stars)", y = NULL)
+```
+
+Fort Pickens averaged 4.829 adjusted stars on two rated trails. Wolf Trap followed at 4.808 on one trail, and Kenai Fjords at 4.761 on two. Channel Islands scored 4.630 across `r parks$n[parks$park_name=="Channel Islands National Park"]` rated trails. The difference between the first two parks was just 0.021 stars, and both estimates have wide intervals. The table uses the park names in the data. Some intervals extend above five because the linear model allows values beyond the rating scale.
+
+```{r}
+park_table <- parks[c("rank", "park_name", "n", "emmean", "lower.CL", "upper.CL")]
+names(park_table) <- c("Rank", "Park", "Rated trails", "Adjusted stars",
+                       "95% low", "95% high")
+print(park_table, row.names = FALSE, digits = 4)
+```
+
+## How much trust should we put in a tenth of a star?
+
+```{r}
+#| fig-width: 8
+#| fig-height: 7
+op <- par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+plot(fit, which = c(1, 2, 3, 5), id.n = 0, pch = 20,
+     col = adjustcolor("#175e50", alpha.f = 0.35))
+par(op)
+```
+
+**Linearity.** The smooth line in the residual plot stays near zero with a slight downward bend. The diagonal bands appear because the recorded ratings move in half-star steps. Up near five stars, there’s little room for a trail to score above its prediction.
+
+**Equal variance.** Ratings varied more around the lower predictions. The standard deviation of the residuals was about 0.53 stars in the lowest fifth of predicted ratings and 0.42 in the highest fifth. The model assumes constant variance, so its confidence intervals are approximate.
+
+**Normality.** In the Q–Q plot, the lowest residuals fall well below the reference line. A few trails scored much lower than the model predicted. This lower tail departs from the normal distribution the model assumes.
+
+**Leverage.** Three parks have only one rated trail each. That trail determines its park’s fitted effect. Its leverage is one, so R leaves it out of the standardized leverage plot.
+
+**Independence.** Nearby routes may share a stretch of trail or attract some of the same reviewers. Allowing each park its own baseline accounts for differences in average ratings between parks. If nearby trails’ ratings are still correlated, the intervals may be too narrow. The data don’t identify individual reviewers or shared trail segments.
+
+For an out-and-back, I’d use a view to break a tie between two similar hikes. The estimated difference was about a sixth of a star. I’d be more cautious about picking a park from this table. The 0.021 stars separating Fort Pickens and Wolf Trap come from just three rated trails between them.
+
